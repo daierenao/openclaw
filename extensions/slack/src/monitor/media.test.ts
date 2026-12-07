@@ -873,6 +873,29 @@ describe("resolveSlackThreadStarter", () => {
     expect(vi.mocked(logVerbose)).not.toHaveBeenCalled();
   });
 
+  it("keeps forwarded root media attachments so the first reply can hydrate them", async () => {
+    const imageAttachment = {
+      is_share: true,
+      image_url: "https://files.slack.com/forwarded.png",
+    };
+    const fileAttachment = { is_share: true, files: rootFiles };
+    const client = threadWithMessage({
+      user: "U1",
+      attachments: [{ is_share: true, author_name: "Bob" }, imageAttachment, fileAttachment],
+    });
+
+    const result = await resolveTestSlackThreadStarter({ client });
+
+    expect(result).toEqual({
+      text: "[Slack media attachment]",
+      userId: "U1",
+      botId: undefined,
+      ts: "1.000",
+      files: undefined,
+      attachments: [imageAttachment, fileAttachment],
+    });
+  });
+
   it("does not attribute table blocks from unfurls to an empty thread starter", async () => {
     const client = threadWithMessage({
       user: "U1",

@@ -1454,6 +1454,109 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     expect(prepared.ctxPayload.CommandBody).toBe("Please use the files from the root");
   });
 
+  it("hydrates a forwarded root image onto the first thread reply", async () => {
+    const mockFetch = mediaFetchMock.mockImplementation(async () => imageResponse());
+    const rootMessage = {
+      text: "",
+      user: "U1",
+      ts: "770.000",
+      attachments: [{ is_share: true, image_url: "https://files.slack.com/forwarded.jpg" }],
+    };
+    const replies = vi.fn(async () => slackReply([rootMessage]));
+    const slackCtx = createThreadSlackCtx({ replies, named: true });
+
+    const prepared = await prepareThreadMessage(slackCtx, {
+      channel: "CFORWARDIMAGE",
+      text: "What is in the forwarded image?",
+      ts: "771.000",
+      thread_ts: "770.000",
+    });
+
+    assert(prepared);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe("https://files.slack.com/forwarded.jpg");
+    expect(prepared.ctxPayload.media).toHaveLength(1);
+    expect(prepared.ctxPayload.media?.[0]).toMatchObject({ contentType: "image/png" });
+    expect(prepared.ctxPayload.ThreadStarterBody).toBe("[Slack media attachment]");
+    expect(prepared.ctxPayload.IsFirstThreadTurn).toBe(true);
+  });
+
+  it("hydrates nested files from a forwarded root without root text", async () => {
+    const mockFetch = mediaFetchMock.mockImplementation(async () => imageResponse());
+    const nestedFile = slackFile("nested.png", "image/png", { id: "FNESTED" });
+    const rootMessage = {
+      text: "",
+      user: "U1",
+      ts: "790.000",
+      attachments: [{ is_share: true, files: [nestedFile] }],
+    };
+    const replies = vi.fn(async () => slackReply([rootMessage]));
+    const slackCtx = createThreadSlackCtx({ replies, named: true });
+
+    const prepared = await prepareThreadMessage(slackCtx, {
+      channel: "CFORWARDNESTED",
+      text: "Use the files from the forwarded root",
+      ts: "791.000",
+      thread_ts: "790.000",
+    });
+
+    assert(prepared);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe("https://files.slack.com/nested.png");
+    expect(prepared.ctxPayload.media).toHaveLength(1);
+    expect(prepared.ctxPayload.media?.[0]).toMatchObject({
+      contentType: "image/png",
+      fileName: "nested.png",
+    });
+  });
+
+  it("keeps direct reply media ahead of a forwarded root and never rehydrates the root", async () => {
+    const mockFetch = mediaFetchMock.mockImplementation(async () => imageResponse());
+    const rootMessage = {
+      text: "",
+      user: "U1",
+      ts: "810.000",
+      attachments: [{ is_share: true, image_url: "https://files.slack.com/root-forwarded.jpg" }],
+    };
+    const replies = vi.fn(async () => slackReply([rootMessage]));
+    const slackCtx = createThreadSlackCtx({ replies, named: true });
+
+    const firstReply = await prepareThreadMessage(slackCtx, {
+      channel: "CFORWARDPRECEDENCE",
+      text: "Compare the reply image",
+      ts: "811.000",
+      thread_ts: "810.000",
+      attachments: [{ is_share: true, image_url: "https://files.slack.com/reply.jpg" }],
+    });
+
+    assert(firstReply);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe("https://files.slack.com/reply.jpg");
+    expect(firstReply.ctxPayload.media).toHaveLength(1);
+
+    const sessionKey = firstReply.ctxPayload.SessionKey;
+    assert(sessionKey, "thread session key");
+    const now = Date.now();
+    await seedSessionEntries(slackCtx.cfg.session!.store!, {
+      [sessionKey]: {
+        sessionId: "existing-forwarded-thread-session",
+        updatedAt: now,
+        lastInteractionAt: now,
+      },
+    });
+
+    const laterReply = await prepareThreadMessage(slackCtx, {
+      channel: "CFORWARDPRECEDENCE",
+      text: "Any follow-up on the earlier image?",
+      ts: "812.000",
+      thread_ts: "810.000",
+    });
+
+    assert(laterReply);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(laterReply.ctxPayload.media ?? []).toHaveLength(0);
+  });
+
   it.each(["without runtime", "stale"] as const)(
     "recovers thread history according to %s session freshness",
     async (state) => {

@@ -54,9 +54,13 @@ describe("resolveSlackThreadContextData", () => {
       ts?: string;
       botId?: string;
       files?: NonNullable<SlackMessageEvent["files"]>;
+      attachments?: NonNullable<SlackMessageEvent["attachments"]>;
     };
     allowFromLower: string[];
     allowNameMatching: boolean;
+    effectiveDirectMedia?: Parameters<
+      typeof resolveSlackThreadContextData
+    >[0]["effectiveDirectMedia"];
     sessionState?: "missing" | "fresh" | "stale";
     sessionLastInteractionAt?: number;
     sessionUpdatedAt?: number;
@@ -117,7 +121,7 @@ describe("resolveSlackThreadContextData", () => {
       allowNameMatching: params.allowNameMatching,
       contextVisibilityMode: params.contextVisibilityMode ?? "allowlist",
       envelopeOptions: resolveEnvelopeFormatOptions({} as OpenClawConfig),
-      effectiveDirectMedia: null,
+      effectiveDirectMedia: params.effectiveDirectMedia ?? null,
     });
 
     return { replies, result };
@@ -175,6 +179,136 @@ describe("resolveSlackThreadContextData", () => {
 
     expect(result.threadStarterMedia).toEqual(hydrates ? starterMedia : null);
     expect(resolveSlackAttachmentContent).toHaveBeenCalledTimes(hydrates ? 1 : 0);
+  });
+
+  const forwardedImageAttachments = [
+    { is_share: true, image_url: "https://files.slack.com/forwarded.jpg" },
+  ];
+  const forwardedImageMedia = [
+    {
+      path: "/tmp/forwarded.jpg",
+      contentType: "image/jpeg",
+      placeholder: "[Forwarded image: forwarded image]",
+    },
+  ];
+
+  it("hydrates a forwarded root image attachment on the first thread reply", async () => {
+    const resolveSlackAttachmentContent = vi
+      .spyOn(mediaModule, "resolveSlackAttachmentContent")
+      .mockResolvedValue({
+        text: "",
+        media: forwardedImageMedia,
+        unavailableMediaCount: 0,
+      });
+    const { result } = await resolveAllowlistedThreadContext({
+      repliesMessages: [],
+      threadStarter: {
+        text: "[Slack media attachment]",
+        userId: "U1",
+        ts: "100.000",
+        attachments: forwardedImageAttachments,
+      },
+      allowFromLower: ["u1"],
+      allowNameMatching: false,
+      sessionState: "missing",
+    });
+
+    expect(result.threadStarterMedia).toEqual(forwardedImageMedia);
+    expect(resolveSlackAttachmentContent).toHaveBeenCalledTimes(1);
+    expect(resolveSlackAttachmentContent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        files: undefined,
+        attachments: forwardedImageAttachments,
+      }),
+    );
+  });
+
+  it("hydrates nested forwarded root files without starter text", async () => {
+    const nestedFiles = [
+      {
+        id: "FNESTED",
+        name: "nested.png",
+        mimetype: "image/png",
+        url_private: "https://files.slack.com/nested.png",
+      },
+    ];
+    const nestedMedia = [
+      {
+        path: "/tmp/nested.png",
+        contentType: "image/png",
+        placeholder: "[Slack file: nested.png (fileId: FNESTED)]",
+      },
+    ];
+    const resolveSlackAttachmentContent = vi
+      .spyOn(mediaModule, "resolveSlackAttachmentContent")
+      .mockResolvedValue({ text: "", media: nestedMedia, unavailableMediaCount: 0 });
+    const { result } = await resolveAllowlistedThreadContext({
+      repliesMessages: [],
+      threadStarter: {
+        text: "",
+        userId: "U1",
+        ts: "100.000",
+        attachments: [{ is_share: true, files: nestedFiles }],
+      },
+      allowFromLower: ["u1"],
+      allowNameMatching: false,
+      sessionState: "missing",
+    });
+
+    expect(result.threadStarterMedia).toEqual(nestedMedia);
+    expect(resolveSlackAttachmentContent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        files: undefined,
+        attachments: [{ is_share: true, files: nestedFiles }],
+      }),
+    );
+  });
+
+  it("keeps direct reply media instead of the forwarded root attachment", async () => {
+    const resolveSlackAttachmentContent = vi.spyOn(mediaModule, "resolveSlackAttachmentContent");
+    const directMedia = [
+      {
+        path: "/tmp/reply.png",
+        contentType: "image/png",
+        placeholder: "[Slack file: reply.png (fileId: FREPLY)]",
+      },
+    ];
+    const { result } = await resolveAllowlistedThreadContext({
+      repliesMessages: [],
+      threadStarter: {
+        text: "[Slack media attachment]",
+        userId: "U1",
+        ts: "100.000",
+        attachments: forwardedImageAttachments,
+      },
+      allowFromLower: ["u1"],
+      allowNameMatching: false,
+      sessionState: "missing",
+      effectiveDirectMedia: directMedia,
+    });
+
+    expect(result.threadStarterMedia).toBeNull();
+    expect(resolveSlackAttachmentContent).not.toHaveBeenCalled();
+  });
+
+  it("does not rehydrate a forwarded root attachment in an established thread", async () => {
+    const resolveSlackAttachmentContent = vi.spyOn(mediaModule, "resolveSlackAttachmentContent");
+    const { result } = await resolveAllowlistedThreadContext({
+      repliesMessages: [],
+      threadStarter: {
+        text: "[Slack media attachment]",
+        userId: "U1",
+        ts: "100.000",
+        attachments: forwardedImageAttachments,
+      },
+      allowFromLower: ["u1"],
+      allowNameMatching: false,
+      sessionState: "fresh",
+      sessionLastInteractionAt: 100,
+    });
+
+    expect(result.threadStarterMedia).toBeNull();
+    expect(resolveSlackAttachmentContent).not.toHaveBeenCalled();
   });
 
   it("omits non-allowlisted starter, follow-ups, and unrelated current-bot replies", async () => {

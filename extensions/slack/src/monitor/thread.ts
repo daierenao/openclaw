@@ -84,6 +84,13 @@ function resolveSlackAttachmentFallbackText(
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
+function isSlackForwardedMediaAttachment(attachment: SlackAttachment): boolean {
+  return (
+    attachment.is_share === true &&
+    Boolean(normalizeOptionalString(attachment.image_url) || attachment.files?.length)
+  );
+}
+
 function resolveSlackMessageText(message: {
   text?: string;
   blocks?: unknown[];
@@ -92,11 +99,7 @@ function resolveSlackMessageText(message: {
   const messageText =
     normalizeOptionalString(message.text) ??
     resolveSlackAttachmentFallbackText(message.attachments) ??
-    (message.attachments?.some(
-      (attachment) =>
-        attachment.is_share === true &&
-        (normalizeOptionalString(attachment.image_url) || attachment.files?.length),
-    )
+    (message.attachments?.some(isSlackForwardedMediaAttachment)
       ? "[Slack media attachment]"
       : undefined);
   return resolveSharedSlackMessageText(
@@ -144,7 +147,9 @@ export async function resolveSlackThreadStarter(
         const message = response?.messages?.[0];
         const text = message ? resolveSlackMessageText(message) : undefined;
         const files = message?.files?.length ? message.files : undefined;
-        if (!message || (!text && !files)) {
+        // Forwarded media lives in attachments, so a root with no text or files can still carry an image.
+        const attachments = message?.attachments?.filter(isSlackForwardedMediaAttachment);
+        if (!message || (!text && !files && !attachments?.length)) {
           return null;
         }
         return {
@@ -153,6 +158,7 @@ export async function resolveSlackThreadStarter(
           botId: message.bot_id,
           ts: message.ts,
           files,
+          attachments: attachments?.length ? attachments : undefined,
         };
       },
       { allowStale: false, refresh: params.refresh, signal: params.signal },

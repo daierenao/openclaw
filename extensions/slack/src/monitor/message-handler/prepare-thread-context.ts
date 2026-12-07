@@ -194,22 +194,19 @@ export async function resolveSlackThreadContextData(params: {
         senderAllowed: starterAllowed,
       }));
 
-  if (starter?.text && includeStarterContext) {
-    threadStarterBody = starter.text;
-    const snippet = formatSlackThreadLabelSnippet(starter.text);
+  const starterHasMedia = Boolean(starter?.files?.length || starter?.attachments?.length);
+  if ((starter?.text || starterHasMedia) && includeStarterContext) {
+    threadStarterBody = starter?.text;
+    const snippet = formatSlackThreadLabelSnippet(starter?.text ?? "");
     threadLabel = `Slack thread ${params.roomLabel}${snippet ? `: ${snippet}` : ""}`;
     // Root media seeds a new thread session once. Rehydrating it later makes
     // old files look like current-turn uploads and repeats media processing.
-    if (
-      shouldSeedInitialThreadContext &&
-      !params.effectiveDirectMedia &&
-      starter.files &&
-      starter.files.length > 0
-    ) {
+    if (shouldSeedInitialThreadContext && !params.effectiveDirectMedia && starterHasMedia) {
       const { resolveSlackAttachmentContent } = await loadSlackMediaModule();
       params.assertHistoryCurrent?.();
       const attachmentContent = await resolveSlackAttachmentContent({
-        files: starter.files,
+        files: starter?.files,
+        attachments: starter?.attachments,
         client: params.eventScope?.client ?? params.ctx.app.client,
         token: params.ctx.botToken,
         maxBytes: params.ctx.mediaMaxBytes,
@@ -220,7 +217,7 @@ export async function resolveSlackThreadContextData(params: {
       threadStarterMedia = attachmentContent?.media.length ? attachmentContent.media : null;
       if (attachmentContent) {
         threadStarterBody = formatSlackUnavailableMedia({
-          body: threadStarterBody,
+          body: threadStarterBody ?? "",
           files: attachmentContent.files,
           unavailableMediaCount: attachmentContent.unavailableMediaCount,
           // Prompt serialization truncates long starter bodies from the tail.
